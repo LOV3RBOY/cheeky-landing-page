@@ -37,6 +37,12 @@ const config = {
   // so phones get the same narrow centered column as desktop.
   fullSizeWidth: 650,
   minStripScale: 0.55,
+
+  // After the intro the strip becomes an endless, scroll/swipe-driven loop.
+  scrollEase: 0.1,
+  wheelMultiplier: 1,
+  touchMultiplier: 1.2,
+  touchInertia: 260,
 };
 
 const renderer = new THREE.WebGLRenderer({
@@ -114,6 +120,8 @@ const stripProgress = { entry: 0, travel: 0 };
 
 const layout = {
   scale: 1,
+  planeStep: 0,
+  loopLength: 0,
   startY: 0,
   entryDistance: 0,
   travelDistance: 0,
@@ -142,6 +150,8 @@ function updateLayout() {
 
   const halfPlane = (config.planeHeight / 2) * scale;
   const planeStep = (config.planeHeight + config.planeGap) * scale;
+  layout.planeStep = planeStep;
+  layout.loopLength = config.planeCount * planeStep;
   const stripBottomY = -(config.planeCount - 1) * planeStep - halfPlane;
   const endY =
     -height / 2 - stripBottomY - config.planesHiddenAtEnd * planeStep;
@@ -203,17 +213,114 @@ function updateHighlights() {
   });
 }
 
-gsap.ticker.add((time, deltaTime) => {
-  const stripOffset =
-    stripProgress.entry * layout.entryDistance +
-    stripProgress.travel * layout.travelDistance;
+// Scroll state, measured in plane steps so it survives resizes/rotation.
+const scroll = { enabled: false, target: 0, current: 0, base: [] };
 
-  strip.position.y = layout.startY + stripOffset;
+function enableScroll() {
+  scroll.base = strip.children.map(
+    (plane) =>
+      (strip.position.y + plane.position.y * layout.scale) / layout.planeStep,
+  );
+  scroll.target = scroll.current = 0;
+  previousStripOffset = 0;
+  strip.position.y = 0;
+  scroll.enabled = true;
+}
+
+function addScroll(pixels) {
+  if (!scroll.enabled || !layout.planeStep) return;
+  scroll.target += pixels / layout.planeStep;
+}
+
+function updateLoop(deltaTime) {
+  const ease = 1 - Math.pow(1 - config.scrollEase, deltaTime / (1000 / 60));
+  scroll.current += (scroll.target - scroll.current) * ease;
+
+  const step = layout.planeStep;
+  const length = layout.loopLength;
+
+  strip.children.forEach((plane, index) => {
+    let y = (scroll.base[index] + scroll.current) * step;
+    y = ((((y + length / 2) % length) + length) % length) - length / 2;
+    plane.position.y = y / layout.scale;
+  });
+
+  return scroll.current * step;
+}
+
+gsap.ticker.add((time, deltaTime) => {
+  let stripOffset;
+
+  if (scroll.enabled) {
+    stripOffset = updateLoop(deltaTime);
+  } else {
+    stripOffset =
+      stripProgress.entry * layout.entryDistance +
+      stripProgress.travel * layout.travelDistance;
+    strip.position.y = layout.startY + stripOffset;
+  }
 
   updateBump(stripOffset, deltaTime);
   updateHighlights();
 
   renderer.render(scene, camera);
+});
+
+// Input: wheel, touch swipe (with inertia) and keyboard. The page itself never
+// scrolls, so block the browser's own gestures (pull-to-refresh, rubber band).
+window.addEventListener(
+  "wheel",
+  (event) => {
+    event.preventDefault();
+    const unit =
+      event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
+    addScroll(event.deltaY * unit * config.wheelMultiplier);
+  },
+  { passive: false },
+);
+
+const touch = { y: 0, time: 0, velocity: 0 };
+
+window.addEventListener(
+  "touchstart",
+  (event) => {
+    touch.y = event.touches[0].clientY;
+    touch.time = performance.now();
+    touch.velocity = 0;
+  },
+  { passive: true },
+);
+
+window.addEventListener(
+  "touchmove",
+  (event) => {
+    event.preventDefault();
+    const y = event.touches[0].clientY;
+    const now = performance.now();
+    const delta = (touch.y - y) * config.touchMultiplier;
+    const elapsed = Math.max(now - touch.time, 1);
+
+    touch.velocity = touch.velocity * 0.2 + (delta / elapsed) * 0.8;
+    touch.y = y;
+    touch.time = now;
+
+    addScroll(delta);
+  },
+  { passive: false },
+);
+
+window.addEventListener("touchend", () => {
+  if (performance.now() - touch.time < 100) {
+    addScroll(touch.velocity * config.touchInertia);
+  }
+  touch.velocity = 0;
+});
+
+window.addEventListener("keydown", (event) => {
+  const keys = { ArrowDown: 1, PageDown: 2, " ": 2, ArrowUp: -1, PageUp: -2 };
+  if (!(event.key in keys)) return;
+  event.preventDefault();
+  addScroll(keys[event.key] * layout.planeStep);
 });
 
 const loader = { progress: 0 };
@@ -321,6 +428,7 @@ tl.to(
     travel: 1,
     duration: 3.5,
     ease: "hop",
+    onComplete: enableScroll,
   },
   "<0.75",
 );
