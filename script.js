@@ -279,42 +279,50 @@ window.addEventListener(
   { passive: false },
 );
 
-const touch = { y: 0, time: 0, velocity: 0 };
+// Pointer Events cover touch, pen and mouse-drag in every browser mode
+// (including "Request Desktop Website" on phones).
+const drag = { active: false, id: null, y: 0, time: 0, velocity: 0 };
 
-window.addEventListener(
-  "touchstart",
-  (event) => {
-    touch.y = event.touches[0].clientY;
-    touch.time = performance.now();
-    touch.velocity = 0;
-  },
-  { passive: true },
-);
-
-window.addEventListener(
-  "touchmove",
-  (event) => {
-    event.preventDefault();
-    const y = event.touches[0].clientY;
-    const now = performance.now();
-    const delta = (touch.y - y) * config.touchMultiplier;
-    const elapsed = Math.max(now - touch.time, 1);
-
-    touch.velocity = touch.velocity * 0.2 + (delta / elapsed) * 0.8;
-    touch.y = y;
-    touch.time = now;
-
-    addScroll(delta);
-  },
-  { passive: false },
-);
-
-window.addEventListener("touchend", () => {
-  if (performance.now() - touch.time < 100) {
-    addScroll(touch.velocity * config.touchInertia);
-  }
-  touch.velocity = 0;
+window.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  drag.active = true;
+  drag.id = event.pointerId;
+  drag.y = event.clientY;
+  drag.time = performance.now();
+  drag.velocity = 0;
 });
+
+window.addEventListener("pointermove", (event) => {
+  if (!drag.active || event.pointerId !== drag.id) return;
+  const now = performance.now();
+  const multiplier =
+    event.pointerType === "mouse" ? 1 : config.touchMultiplier;
+  const delta = (drag.y - event.clientY) * multiplier;
+  const elapsed = Math.max(now - drag.time, 1);
+
+  drag.velocity = drag.velocity * 0.2 + (delta / elapsed) * 0.8;
+  drag.y = event.clientY;
+  drag.time = now;
+
+  addScroll(delta);
+});
+
+function endDrag(event) {
+  if (!drag.active || event.pointerId !== drag.id) return;
+  if (performance.now() - drag.time < 100) {
+    addScroll(drag.velocity * config.touchInertia);
+  }
+  drag.active = false;
+  drag.velocity = 0;
+}
+
+window.addEventListener("pointerup", endDrag);
+window.addEventListener("pointercancel", endDrag);
+
+// Stop the browser's own touch gestures (pull-to-refresh, rubber-band, zoom).
+const blockGesture = (event) => event.preventDefault();
+window.addEventListener("touchmove", blockGesture, { passive: false });
+window.addEventListener("gesturestart", blockGesture, { passive: false });
 
 window.addEventListener("keydown", (event) => {
   const keys = { ArrowDown: 1, PageDown: 2, " ": 2, ArrowUp: -1, PageUp: -2 };
